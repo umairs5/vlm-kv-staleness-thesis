@@ -11,9 +11,17 @@ __pycache__/
 .venv/
 venv/
 
-# Large experiment outputs (keep small debug_masks/ smoke-test overlays tracked)
+# Large experiment outputs & downloaded real-video datasets (keep small smoke overlays tracked)
 results/
+data/cdnet2014/
+data/ovo_bench/
+data/synthetic_sweep/
+debug_masks/synthetic_sweep/
+debug_masks/cdnet2014/
+debug_masks/ovo_bench/
 *.parquet
 *.jsonl
 *.pt
 *.safetensors
+*.zip
+*.mp4

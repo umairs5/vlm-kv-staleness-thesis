@@ -322,18 +322,101 @@ def plot_answer_flip_rates(records: list[dict[str, Any]], output_path: Path) -> 
     return output_path
 
 
+def plot_causal_position_sweep(records: Sequence[dict[str, Any]], output_path: Path) -> Optional[Path]:
+    """Plot (e): Causal-mask directionality across area (5-60%) for top_left vs center vs bottom_right edits."""
+    rows = []
+    for r in records:
+        if r.get("is_identical_control", False):
+            continue
+        pos = (r.get("metadata") or {}).get("edit_position")
+        if pos not in ("top_left", "center", "bottom_right"):
+            continue
+        layers = r["layers"]
+        n_l = len(layers)
+        deep = layers[(2 * n_l) // 3 :]
+        w0 = layers[0]["indirect_share"]
+        w_deep_vals = [m["indirect_share"] for m in deep if m["indirect_share"] is not None]
+        w_deep = float(np.mean(w_deep_vals)) if w_deep_vals else np.nan
+        dv_ratios = [m["delta_v_mean_U"] / m["delta_v_mean_C"] for m in layers if m["delta_v_mean_C"] > 1e-12]
+        rows.append(
+            {
+                "area_pct": float(r.get("expected_change_pct") or round(100.0 * r["changed_token_fraction"], 1)),
+                "position": pos,
+                "mean_indirect_share": r["mean_indirect_share"],
+                "delta_w_llm_added": (w_deep - w0) if (w0 is not None and not np.isnan(w_deep)) else np.nan,
+                "mean_dv_uc_ratio": float(np.mean(dv_ratios)) if dv_ratios else np.nan,
+                "l0_uc_ratio": (
+                    r["layer0_drift"]["mean_U"] / r["layer0_drift"]["mean_C"]
+                    if r["layer0_drift"]["mean_C"] > 1e-12
+                    else np.nan
+                ),
+            }
+        )
+    if not rows:
+        return None
+
+    df = pd.DataFrame(rows)
+    pos_styles = {
+        "top_left": ("#dc2626", "o", "top_left (early tokens -> high causal exposure)"),
+        "center": ("#f59e0b", "s", "center (mid tokens)"),
+        "bottom_right": ("#2563eb", "^", "bottom_right (late tokens -> low causal exposure)"),
+    }
+
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.4), dpi=150)
+    panels = [
+        ("mean_indirect_share", "(e1) Mean Indirect Share $I^l/(D^l+I^l)$", r"Mean $I^l / (D^l + I^l)$"),
+        ("delta_w_llm_added", "(e2) LLM-Added Share (Deep $-$ Layer 0)", r"$\Delta$ Indirect Share (Deep $-$ L0)"),
+        ("mean_dv_uc_ratio", r"(e3) Per-Token Drift Ratio ($\bar{\delta}_U^l / \bar{\delta}_C^l$)", r"Mean $\bar{\delta}_U^l / \bar{\delta}_C^l$"),
+    ]
+    for ax, (col, title, ylabel) in zip(axes, panels):
+        for pos, (color, marker, label) in pos_styles.items():
+            sub = df[df["position"] == pos].groupby("area_pct", as_index=False)[col].agg(["mean", "std"]).reset_index()
+            if sub.empty:
+                continue
+            sub["std"] = sub["std"].fillna(0.0)
+            ax.errorbar(
+                sub["area_pct"],
+                sub["mean"],
+                yerr=sub["std"],
+                marker=marker,
+                color=color,
+                capsize=3,
+                linewidth=1.8,
+                label=label,
+            )
+        if col == "delta_w_llm_added":
+            ax.axhline(0.0, color="#6b7280", linestyle="--", linewidth=1.0)
+        ax.set_title(title)
+        ax.set_xlabel("Changed Area (%)")
+        ax.set_ylabel(ylabel)
+        ax.grid(True, linestyle="--", alpha=0.35)
+    axes[0].legend(frameon=True, fontsize=7.5, loc="best")
+
+    model_label = ", ".join(sorted({r["model_id"] for r in records}))
+    fig.suptitle(f"RQ1 Causal-Mask Position Sweep — {model_label}", fontsize=11, fontweight="bold")
+    fig.tight_layout(rect=[0, 0, 1, 0.94])
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_path, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
 def generate_all_rq1_plots(
     jsonl_paths: Sequence[str | Path],
     output_dir: str | Path,
 ) -> dict[str, Path]:
-    """Generate all three RQ1 figures from JSONL results."""
+    """Generate all RQ1 figures (a)-(c) plus causal-position figure (e) when position metadata is present."""
     records = load_jsonl_records(jsonl_paths)
     if not records:
         raise ValueError("No records found in the supplied JSONL file(s).")
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    return {
+    paths: dict[str, Path] = {
         "dl_vs_il_layers": plot_dl_vs_il_across_layers(records, out / "fig_a_dl_vs_il_layers.png"),
         "indirect_share_breakdown": plot_indirect_share_breakdown(records, out / "fig_b_indirect_share_breakdown.png"),
         "answer_flip_rate": plot_answer_flip_rates(records, out / "fig_c_answer_flip_rate.png"),
     }
+    pos_plot = plot_causal_position_sweep(records, out / "fig_e_causal_position_sweep.png")
+    if pos_plot is not None:
+        paths["causal_position_sweep"] = pos_plot
+    return paths
