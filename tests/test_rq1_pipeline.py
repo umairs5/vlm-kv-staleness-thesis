@@ -54,6 +54,7 @@ from src.metrics import (
 )
 from src.models.qwen25_vl import Qwen25VLAdapter
 from src.models.smolvlm2 import SmolVLM2Adapter
+from src.diagnostics import run_all_checks
 from src.plotting import generate_all_rq1_plots
 from src.runner import RQ1Runner, load_completed_pair_ids
 from src.synthetic import build_synthetic_smoke_pairs
@@ -412,11 +413,24 @@ def test_real_hf_qwen25_vl_end_to_end_pipeline(tmp_path: Path):
     resumed = runner.run(samples, resume=True)
     assert len(resumed) == 0
 
-    # Verify all 3 plots generate cleanly from the real JSONL output
+    # Verify all 3 plots + diagnostic Checks 1-3 generate cleanly from the real JSONL output
     plot_paths = generate_all_rq1_plots([runner.jsonl_path], output_dir=tmp_path / "plots")
     assert len(plot_paths) == 3
     for p in plot_paths.values():
         assert p.exists() and p.stat().st_size > 1000
+
+    diag = run_all_checks(
+        runner.jsonl_path,
+        plot_output_path=tmp_path / "plots" / "fig_d_per_token_and_layer0_vs_llm.png",
+        verbose=False,
+    )
+    assert len(diag["check1_control"]) == 1
+    assert diag["check1_control"].iloc[0]["|C|"] == 0
+    assert diag["check1_control"].iloc[0]["max_D_l"] == 0.0
+    assert diag["check1_control"].iloc[0]["max_I_l"] == 0.0
+    assert len(diag["check2_per_token"]) == 5
+    assert len(diag["check3_layer0_vs_llm"]) == 4
+    assert diag["plot_path"].exists() and diag["plot_path"].stat().st_size > 1000
 
 
 def test_real_hf_smolvlm2_end_to_end_pipeline(tmp_path: Path):

@@ -204,8 +204,8 @@ def plot_indirect_share_breakdown(records: list[dict[str, Any]], output_path: Pa
         ax1.set_ylabel(r"Mean Indirect Share $I^l / (D^l + I^l)$")
         ax1.set_title("(b1) Indirect Share by Changed Area")
         ax1.grid(True, axis="y", linestyle="--", alpha=0.35)
-        for bar, val in zip(bars1, by_size["share_mean"]):
-            ax1.text(bar.get_x() + bar.get_width() / 2, val + 0.03, f"{val:.2f}", ha="center", va="bottom", fontsize=9)
+        for bar, val, err in zip(bars1, by_size["share_mean"], by_size["share_std"]):
+            ax1.text(bar.get_x() + bar.get_width() / 2, min(1.03, val + err + 0.025), f"{val:.2f}", ha="center", va="bottom", fontsize=9)
 
         # Right: by question type
         by_q = non_ctrl.groupby("question_type", as_index=False).agg(
@@ -231,8 +231,8 @@ def plot_indirect_share_breakdown(records: list[dict[str, Any]], output_path: Pa
         ax2.set_ylabel(r"Mean Indirect Share $I^l / (D^l + I^l)$")
         ax2.set_title("(b2) Indirect Share by Question Type")
         ax2.grid(True, axis="y", linestyle="--", alpha=0.35)
-        for bar, val in zip(bars2, by_q["share_mean"]):
-            ax2.text(bar.get_x() + bar.get_width() / 2, val + 0.03, f"{val:.2f}", ha="center", va="bottom", fontsize=9)
+        for bar, val, err in zip(bars2, by_q["share_mean"], by_q["share_std"]):
+            ax2.text(bar.get_x() + bar.get_width() / 2, min(1.03, val + err + 0.025), f"{val:.2f}", ha="center", va="bottom", fontsize=9)
 
     fig.suptitle("RQ1 Indirect Share Breakdown", fontsize=11, fontweight="bold")
     fig.tight_layout(rect=[0, 0, 1, 0.94])
