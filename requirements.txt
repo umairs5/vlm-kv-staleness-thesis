@@ -1,0 +1,18 @@
+# Core dependencies for RQ1 Visual KV Staleness Pipeline (Google Colab L4 24GB)
+# Version constraints:
+# - Qwen2.5-VL (qwen2_5_vl) and SmolVLM2 (smolvlm) both require transformers >= 4.49.0.
+# - Upper bound < 5.0.0 keeps DynamicCache / GenerationMixin APIs aligned with tested 4.57.x.
+torch>=2.3.0
+torchvision>=0.18.0
+transformers>=4.49.0,<5.0.0
+accelerate>=0.34.0
+pillow>=10.0.0
+numpy>=1.26.0
+matplotlib>=3.8.0
+pandas>=2.1.0
+pyarrow>=15.0.0
+tqdm>=4.66.0
+# Optional but recommended for SmolVLM2 / Qwen2.5-VL processors & video datasets (OVO-Bench)
+num2words>=0.5.13
+qwen-vl-utils>=0.0.10
+pytest>=8.0.0

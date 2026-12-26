@@ -1,0 +1,19 @@
+# Exclude thesis proposal draft PDF from public repository
+Thesis Proposal Draft.pdf
+*.pdf
+
+# Python / Jupyter artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Large experiment outputs (keep small debug_masks/ smoke-test overlays tracked)
+results/
+*.parquet
+*.jsonl
+*.pt
+*.safetensors
