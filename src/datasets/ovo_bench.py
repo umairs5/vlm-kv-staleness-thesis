@@ -84,29 +84,69 @@ def _normalize_tar_video_relpath(member_name: str) -> str:
     return name
 
 
+def _http_range_read(url: str, start: int, length: int, timeout: int = 30) -> bytes:
+    """Read an exact byte range `[start, start + length - 1]` via HTTP Range request."""
+    end = start + length - 1
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "vlm-kv-staleness-thesis/1.0",
+            "Range": f"bytes={start}-{end}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _http_range_download_to_file(url: str, start: int, length: int, dest_file: Path, timeout: int = 120) -> None:
+    """Download an exact byte range directly to `dest_file` in 1 MB chunks."""
+    end = start + length - 1
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "vlm-kv-staleness-thesis/1.0",
+            "Range": f"bytes={start}-{end}",
+        },
+    )
+    dest_file.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(req, timeout=timeout) as resp, dest_file.open("wb") as out_f:
+        remaining = length
+        while remaining > 0:
+            chunk = resp.read(min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            out_f.write(chunk)
+            remaining -= len(chunk)
+
+
 def stream_ovo_bench_subset(
     videos_dir: str | Path = Path("data") / "ovo_bench" / "videos",
     annotations_path: str | Path = Path("data") / "ovo_bench" / "ovo_bench_new.json",
     tasks: Sequence[str] = (*OVO_READOUT_TASKS, *OVO_SPATIAL_TASKS),
     max_videos: int = 12,
     max_download_mb: float = 450.0,
-    max_single_clip_mb: float = 80.0,
+    max_single_clip_mb: float = 65.0,
+    max_header_probes: int = 80,
     tar_url: str = OVO_SRC_TAR_PARTAA_URL,
 ) -> list[Path]:
-    """Stream ONLY a small subset of matching RT clips from `src_videos.tar.partaa` (never downloads 44 GB).
+    """Selectively download ONLY small matching RT clips from `src_videos.tar.partaa` via HTTP Range seeking.
 
-    Stops immediately once `max_videos` matching clips are saved OR `max_download_mb` of stream
-    has been scanned. Already-downloaded clips in `videos_dir` count toward `max_videos`.
+    Instead of downloading the 44 GB archive (or even scanning gigabytes of large videos),
+    this reads only 512-byte POSIX tar headers via HTTP `Range:` requests, skips non-matching
+    or oversized clips at zero bandwidth cost, and downloads only the exact byte ranges of
+    matching Real-Time Visual Perception clips up to `max_videos` and `max_download_mb`.
     """
     ann_path = download_ovo_annotations(annotations_path)
     entries = filter_rt_annotations(ann_path, tasks=tasks)
-    target_videos = {str(e["video"]) for e in entries}
+    tasks_by_video: dict[str, set[str]] = {}
+    for e in entries:
+        tasks_by_video.setdefault(str(e["video"]), set()).add(str(e["task"]))
 
     out_root = Path(videos_dir)
     out_root.mkdir(parents=True, exist_ok=True)
 
     saved: list[Path] = []
-    for rel in sorted(target_videos):
+    for rel in sorted(tasks_by_video):
         candidate = out_root / rel
         if candidate.exists() and candidate.stat().st_size > 10_000:
             saved.append(candidate)
@@ -114,50 +154,78 @@ def stream_ovo_bench_subset(
         print(f"[OVO-Bench] Already have {len(saved)} >= {max_videos} matching clips in {out_root}.")
         return saved[:max_videos]
 
-    max_bytes = int(max_download_mb * 1024 * 1024)
+    max_dl_bytes = int(max_download_mb * 1024 * 1024)
     max_clip_bytes = int(max_single_clip_mb * 1024 * 1024)
-    bytes_scanned = 0
+    downloaded_bytes = 0
+    offset = 0
+    pending_long_name: Optional[str] = None
 
     print(
-        f"[OVO-Bench] Streaming selective RT clips from {tar_url} "
-        f"(budget: max_videos={max_videos}, max_download_mb={max_download_mb:.0f} MB)..."
+        f"[OVO-Bench] HTTP-Range seeking selective RT clips in {tar_url} "
+        f"(budget: max_videos={max_videos}, max_download_mb={max_download_mb:.0f} MB, max_clip={max_single_clip_mb:.0f} MB)..."
     )
-    req = urllib.request.Request(tar_url, headers={"User-Agent": "vlm-kv-staleness-thesis/1.0"})
-    resp = urllib.request.urlopen(req, timeout=60)
-    try:
-        with tarfile.open(fileobj=resp, mode="r|") as tf:
-            for member in tf:
-                bytes_scanned += 512 + member.size
-                if not member.isfile():
-                    continue
-                rel = _normalize_tar_video_relpath(member.name)
-                if rel in target_videos and member.size <= max_clip_bytes:
-                    dest_file = out_root / rel
-                    if not (dest_file.exists() and dest_file.stat().st_size == member.size):
-                        dest_file.parent.mkdir(parents=True, exist_ok=True)
-                        src_f = tf.extractfile(member)
-                        if src_f is not None:
-                            with dest_file.open("wb") as out_f:
-                                while True:
-                                    buf = src_f.read(1024 * 1024)
-                                    if not buf:
-                                        break
-                                    out_f.write(buf)
-                    if dest_file not in saved:
-                        saved.append(dest_file)
-                        print(
-                            f"  [{len(saved)}/{max_videos}] extracted {rel} "
-                            f"({member.size / 1e6:.1f} MB; scanned {bytes_scanned / 1e6:.1f} MB)"
-                        )
-                if len(saved) >= max_videos or bytes_scanned >= max_bytes:
-                    break
-    except (tarfile.ReadError, EOFError):
-        # Expected if we reach the end of partaa mid-member; keep all fully extracted clips.
-        pass
-    finally:
-        resp.close()
 
-    print(f"[OVO-Bench] Selective stream finished: {len(saved)} clips ready in {out_root}.")
+    for _probe in range(max_header_probes):
+        if len(saved) >= max_videos or downloaded_bytes >= max_dl_bytes:
+            break
+        try:
+            hdr = _http_range_read(tar_url, offset, 512)
+        except Exception as exc:
+            print(f"[OVO-Bench] Stopped header scan at offset={offset / 1e6:.1f} MB ({exc})")
+            break
+        if len(hdr) < 512 or hdr == b"\x00" * 512:
+            break
+
+        try:
+            info = tarfile.TarInfo.frombuf(hdr, encoding="utf-8", errors="surrogateescape")
+        except tarfile.HeaderError:
+            break
+
+        padded_size = ((info.size + 511) // 512) * 512
+        data_offset = offset + 512
+
+        # Handle GNU LongLink ('L') or PAX extended header ('x') that precede long filenames
+        if info.type == tarfile.GNUTYPE_LONGNAME:
+            raw_name = _http_range_read(tar_url, data_offset, info.size)
+            pending_long_name = raw_name.rstrip(b"\x00").decode("utf-8", errors="replace")
+            offset = data_offset + padded_size
+            continue
+        if info.type == tarfile.XHDTYPE:
+            pax_bytes = _http_range_read(tar_url, data_offset, info.size)
+            for line in pax_bytes.decode("utf-8", errors="replace").splitlines():
+                if " path=" in line:
+                    pending_long_name = line.split(" path=", 1)[1]
+            offset = data_offset + padded_size
+            continue
+
+        member_name = pending_long_name if pending_long_name is not None else info.name
+        pending_long_name = None
+
+        if info.isfile() and info.size > 0:
+            rel = _normalize_tar_video_relpath(member_name)
+            matched_tasks = tasks_by_video.get(rel)
+            if (
+                matched_tasks
+                and info.size <= max_clip_bytes
+                and (downloaded_bytes + info.size) <= max_dl_bytes
+            ):
+                dest_file = out_root / rel
+                if not (dest_file.exists() and dest_file.stat().st_size == info.size):
+                    _http_range_download_to_file(tar_url, data_offset, info.size, dest_file)
+                    downloaded_bytes += info.size
+                if dest_file not in saved:
+                    saved.append(dest_file)
+                    print(
+                        f"  [{len(saved):2d}/{max_videos}] fetched {rel} "
+                        f"({info.size / 1e6:.1f} MB | tasks={sorted(matched_tasks)} | total_dl={downloaded_bytes / 1e6:.1f} MB)"
+                    )
+
+        offset = data_offset + padded_size
+
+    print(
+        f"[OVO-Bench] Selective Range fetch finished: {len(saved)} clips ready "
+        f"({downloaded_bytes / 1e6:.1f} MB downloaded) in {out_root}."
+    )
     return saved
 
 
